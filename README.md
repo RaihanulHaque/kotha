@@ -12,8 +12,7 @@ On Ubuntu 22.04, Mint 21 or newer, run this in a terminal:
 curl -fsSL https://raw.githubusercontent.com/RaihanulHaque/kotha/main/install.sh | sh
 ```
 
-It downloads the newest version, checks it, installs it and runs `kotha setup`. Run it again to update. It works for everyone only while
-this repository is public.
+It downloads the newest version, checks it, installs it and runs `kotha setup`. Run it again to update.
 
 Or do it by hand: download `kotha_0.2.1_amd64.deb` from the Releases page of this repository, then, in the folder where it is:
 
