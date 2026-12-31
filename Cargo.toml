@@ -1,6 +1,6 @@
 [package]
 name = "kotha"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Speak Bengali and English, and the text lands in whatever app you are using"
 license = "Apache-2.0"

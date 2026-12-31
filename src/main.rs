@@ -4,6 +4,7 @@ mod hands;
 mod ink;
 mod sand;
 mod setup;
+mod typist;
 mod window;
 mod words;
 
@@ -27,12 +28,16 @@ enum News {
     Quit,
     /// Put the last text back on the clipboard, and answer how that went.
     Last(UnixStream),
+    /// Finish by typing instead of pasting, or type the last text if nothing is being said.
+    Type,
     X(Event),
     /// The words so far, finished ones and guesses, and which recording they belong to.
     Live(u32, String, String),
     Text(Result<String, String>),
     /// When the paste keys went down.
     Pasted(Result<Instant, String>),
+    /// The text was typed, or why not.
+    Typed(Result<(), String>),
 }
 
 /// What to do with the dictated text on the clipboard, once the paste keys were pressed.
@@ -56,11 +61,17 @@ fn after(pressed: Instant, taken: Option<Instant>, now: Instant) -> After {
     }
 }
 
+/// X's numbers for the keys that go with Super+Alt.
+const TALK: u32 = 0x20;
+const TYPE: u32 = 0x74;
+
 const HELP: &str = "Kotha: speak Bengali and English, and the text lands in the app you are using.
 
-  kotha setup         once: adds the shortcut Super+Alt+Space, and asks for permission to paste
+  kotha setup         once: adds the shortcuts, and asks for permission to paste
   kotha toggle        start listening, or stop and paste (what the shortcut runs)
   kotha cancel        stop without pasting
+  kotha type          the same as toggle, but types the text, for boxes that refuse a paste (Super+Alt+T);
+                      when it is not listening, it types the last text again
   kotha last          put the last text on the clipboard again, if it did not land where you wanted
   kotha run           keep running in the background, ready to listen
   kotha quit          stop the background program
@@ -77,11 +88,13 @@ fn main() -> ExitCode {
         Some("run") => run(false),
         Some("demo") => run(true),
         Some("toggle") => tell("toggle", true),
+        Some("type") => tell("type", true),
         Some("cancel") => tell("cancel", false),
         Some("last") => last(),
         Some("quit") => tell("quit", false),
         Some("setup") => setup::setup(),
         Some("hear") if args.len() == 2 => hear(&args[1]),
+        Some("write") if args.len() == 2 => typist::write(&args[1]),
         Some("live") if args.len() == 2 => live(&args[1]),
         Some("frame") if args.len() >= 3 => frame(&args[1], &args[2], args.get(3).map(String::as_str)),
         _ => {
@@ -213,8 +226,10 @@ fn run(demo: bool) -> Result<(), Broken> {
     }
     let mut window = Window::open(|s| ((sand::WIDTH * s) as usize, ((sand::ABOVE + sand::HEIGHT) * s) as usize))?;
     if !demo && !hands::wayland() {
-        if let Err(e) = window.grab_shortcut() {
-            eprintln!("kotha: {e}");
+        for (key, name) in [(TALK, "Super+Alt+Space"), (TYPE, "Super+Alt+T")] {
+            if let Err(e) = window.grab_shortcut(key, name) {
+                eprintln!("kotha: {e}");
+            }
         }
     }
     let (conn, x) = (window.conn.clone(), tell.clone());
@@ -241,6 +256,7 @@ fn run(demo: bool) -> Result<(), Broken> {
     let mut ears: Option<Ears> = None;
     let mut recording = 0u32;
     let mut waiting = false;
+    let mut typing = false;
     // True while keys are being pressed, or the desktop is still asking for permission: never ask twice at once.
     let mut pasting = false;
     let mut old: Option<String> = None;
@@ -266,10 +282,16 @@ fn run(demo: bool) -> Result<(), Broken> {
         };
         // Many events may have piled up during one frame.
         for item in next.into_iter().chain(std::iter::from_fn(|| news.try_recv().ok())) {
+            let type_key = matches!(&item, News::X(Event::KeyPress(down)) if window.is_key(down.detail, TYPE));
             let mut act = |what: News| -> Result<bool, Broken> {
                 match what {
                     News::Quit => return Ok(false),
-                    News::Toggle if ears.is_some() => {
+                    News::Type if ears.is_none() && !waiting => {
+                        if let Some(text) = last.clone().filter(|_| !std::mem::replace(&mut pasting, true)) { by_keys(text, tell.clone()) }
+                    }
+                    News::Type if waiting => typing = true,
+                    News::Toggle | News::Type if ears.is_some() => {
+                        typing = matches!(what, News::Type);
                         work.send(ears.take().unwrap())?;
                         waiting = true;
                         if let Some((s, _)) = &mut sand { s.set(Mood::Thinking) }
@@ -290,7 +312,7 @@ fn run(demo: bool) -> Result<(), Broken> {
                         window.show()?;
                         sand = Some((new, Instant::now()));
                     }
-                    News::Toggle => {}
+                    News::Toggle | News::Type => {}
                     News::Live(which, sure, guess) if which == recording && (ears.is_some() || waiting) => {
                         if let Some((s, _)) = &mut sand {
                             s.write(&ink, &sure, &guess);
@@ -310,14 +332,18 @@ fn run(demo: bool) -> Result<(), Broken> {
                             Ok(text) if !text.is_empty() => {
                                 last = Some(text.clone());
                                 if let Some((s, _)) = &mut sand { s.write(&ink, &text, "") }
-                                // The space is for the next sentence.
-                                window.offer(text + " ", true)?;
-                                let back = tell.clone();
-                                if !std::mem::replace(&mut pasting, true) { thread::spawn(move || {
-                                    // Lets the desktop notice the new clipboard first.
-                                    thread::sleep(Duration::from_millis(60));
-                                    let _ = back.send(News::Pasted(hands::paste().map_err(|e| e.to_string())));
-                                }); }
+                                if typing {
+                                    if !std::mem::replace(&mut pasting, true) { by_keys(text, tell.clone()) }
+                                } else {
+                                    // The space is for the next sentence.
+                                    window.offer(text + " ", true)?;
+                                    let back = tell.clone();
+                                    if !std::mem::replace(&mut pasting, true) { thread::spawn(move || {
+                                        // Lets the desktop notice the new clipboard first.
+                                        thread::sleep(Duration::from_millis(60));
+                                        let _ = back.send(News::Pasted(hands::paste().map_err(|e| e.to_string())));
+                                    }); }
+                                }
                                 Mood::Done
                             }
                             Ok(_) => Mood::Sorry,
@@ -350,6 +376,12 @@ fn run(demo: bool) -> Result<(), Broken> {
                         old = None;
                         eprintln!("kotha: {e}; the text is on the clipboard");
                     }
+                    News::Typed(Ok(())) => pasting = false,
+                    News::Typed(Err(e)) => {
+                        pasting = false;
+                        if let Some(text) = &last { window.offer(text.clone(), true)? }
+                        eprintln!("kotha: {e}; the text is on the clipboard");
+                    }
                     News::X(_) => {}
                 }
                 Ok(true)
@@ -361,7 +393,7 @@ fn run(demo: bool) -> Result<(), Broken> {
                     true
                 }
                 News::X(Event::KeyPress(down)) if down.time.wrapping_sub(released) < 3 => true,
-                News::X(Event::KeyPress(_)) => act(News::Toggle)?,
+                News::X(Event::KeyPress(_)) => act(if type_key { News::Type } else { News::Toggle })?,
                 News::X(Event::ButtonPress(_)) if demo => false,
                 News::X(Event::ButtonPress(click)) => act(if click.detail == 3 { News::Cancel } else { News::Toggle })?,
                 News::X(event) => {
@@ -411,6 +443,12 @@ fn run(demo: bool) -> Result<(), Broken> {
     }
 }
 
+/// Types in a thread of its own: it takes a while, and the sand should not stand still.
+fn by_keys(text: String, tell: Sender<News>) {
+    // The space is for the next sentence.
+    thread::spawn(move || tell.send(News::Typed(typist::write(&(text + " ")).map_err(|e| e.to_string()))));
+}
+
 /// Recognizes while the user is still speaking, for the screen only. The pasted text comes from a more careful pass at the end.
 fn follow(listener: Arc<words::Listener>, mut tap: ears::Tap, recording: u32, tell: Sender<News>) {
     thread::spawn(move || {
@@ -442,6 +480,7 @@ fn listen(door: UnixListener, tell: Sender<News>) {
         let _ = BufReader::new(&visitor).read_line(&mut line);
         let news = match line.trim() {
             "toggle" => News::Toggle,
+            "type" => News::Type,
             "cancel" => News::Cancel,
             "quit" => News::Quit,
             "last" => News::Last(visitor),

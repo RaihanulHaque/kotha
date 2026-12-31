@@ -104,14 +104,18 @@ impl Window {
         Ok(())
     }
 
-    /// Super+Alt+Space, on X11 desktops. On Wayland the desktop's own shortcut settings do this.
-    pub fn grab_shortcut(&self) -> Result<(), Broken> {
-        let space = keycode(&self.conn, 0x20)?.ok_or("no space key")?;
+    /// Super+Alt and a key, on X11 desktops. On Wayland the desktop's own shortcut settings do this.
+    pub fn grab_shortcut(&self, symbol: u32, name: &str) -> Result<(), Broken> {
+        let key = keycode(&self.conn, symbol)?.ok_or_else(|| format!("no key for {name}"))?;
         for locks in [0u16, 2, 16, 18] {
-            self.conn.grab_key(true, self.root, ModMask::from(u16::from(ModMask::M4 | ModMask::M1) | locks), space, GrabMode::ASYNC, GrabMode::ASYNC)?.check()
-                .map_err(|_| "another program already uses Super+Alt+Space")?;
+            self.conn.grab_key(true, self.root, ModMask::from(u16::from(ModMask::M4 | ModMask::M1) | locks), key, GrabMode::ASYNC, GrabMode::ASYNC)?.check()
+                .map_err(|_| format!("another program already uses {name}"))?;
         }
         Ok(())
+    }
+
+    pub fn is_key(&self, code: u8, symbol: u32) -> bool {
+        matches!(keycode(&self.conn, symbol), Ok(Some(key)) if key == code)
     }
 
     /// The text that is on the clipboard now, to put it back later. If it is another program's, it comes as an event instead.

@@ -14,14 +14,14 @@ curl -fsSL https://raw.githubusercontent.com/RaihanulHaque/kotha/main/install.sh
 
 It downloads the newest version, checks it, installs it and runs `kotha setup`. Run it again to update.
 
-Or do it by hand: download `kotha_0.2.1_amd64.deb` from the Releases page of this repository, then, in the folder where it is:
+Or do it by hand: download `kotha_0.3.0_amd64.deb` from the Releases page of this repository, then, in the folder where it is:
 
 ```bash
-sudo apt install ./kotha_0.2.1_amd64.deb
+sudo apt install ./kotha_0.3.0_amd64.deb
 kotha setup
 ```
 
-`kotha setup` runs once per person. It adds the shortcut, starts Kotha with the desktop, and on Wayland (Ubuntu's default) your desktop
+`kotha setup` runs once per person. It adds the shortcuts, starts Kotha with the desktop, and on Wayland (Ubuntu's default) your desktop
 asks for a permission: switch on **Allow Remote Interaction**, keep **Remember This Selection**, and press **Share**. Kotha uses it only
 to press paste. On Mint there is no such question.
 
@@ -30,6 +30,22 @@ from a more careful pass when you finish. Click the sand to finish, or right-cli
 
 If the text did not land where you wanted, run `kotha last` and press Ctrl+V. Kotha remembers only the last text, only in memory, and
 forgets it when it stops.
+
+## Boxes that refuse a paste
+
+Some boxes do not accept a paste, such as "confirm your email" on some websites. For those there is typing mode, with **Super+Alt+T**:
+
+- Finish with it instead of Super+Alt+Space, and the text is typed rather than pasted.
+- Or press it later, and the last text is typed into the box you are in. Useful when a paste has just been refused.
+
+Typing mode never presses Enter and leaves your clipboard alone. It cannot see whether the text arrived, so if nothing shows up, use
+`kotha last`. If you updated from an older version, run `kotha setup` once more to get this shortcut.
+
+- On Wayland it goes through IBus, which Ubuntu has. Password boxes are refused, and it does not reach into remote desktops or virtual
+  machines.
+- On X11 it presses keys one by one, which takes about 3 seconds for 170 letters. Hands off meanwhile: it waits while you hold Ctrl, Alt,
+  Shift or Super, and stops if another window comes up. It cannot recognize a password box there.
+- An app's own typing help also acts on it: LibreOffice Writer may turn ' into ’.
 
 ## Your own words
 
@@ -52,6 +68,7 @@ A Bengali ending is kept: ডোনিস্টারের becomes Tony Stark-�
 | `src/words.rs` | The speech model ([tinyasr](https://github.com/dkaraush/tinyasr)), filler words, corrections |
 | `src/window.rs` | The floating window, the clipboard, and the shortcut on X11 |
 | `src/hands.rs` | Presses Shift+Insert: XTEST on X11, the desktop's remote-desktop portal on Wayland |
+| `src/typist.rs` | Typing mode: borrowed keys on X11, an input method in IBus on Wayland |
 | `src/setup.rs` | `kotha setup` |
 
 The text goes through the clipboard. Once an app has taken it, the text you had copied before is put back about a second later; a copied
@@ -88,6 +105,10 @@ The table was made with version 0.1. Version 0.2, with the live words, was tried
 Wayland.
 
 Chrome and Firefox (text box) and VS Code (editor) also work on Wayland when they run as X11 apps.
+
+Typing mode (version 0.3, 2026-12-31) got the same 169 letters of Bengali and English twice in each of these, and every letter arrived:
+Chrome and Firefox on a page that refuses pastes, Text Editor, Ptyxis, GNOME Terminal, VS Code and Writer, on both X11 and Wayland; and on
+Wayland also VS Code's terminal, zenity, and Chrome as an X11 app.
 
 Two things to know:
 

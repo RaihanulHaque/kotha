@@ -6,15 +6,16 @@ use std::process::Command;
 
 const KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const PLACE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kotha/";
+const PLACE_TYPE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kotha-type/";
 
 /// The user's list of shortcuts with ours added, or None if it is already there.
-fn with_ours(list: &str) -> Option<String> {
+fn with_ours(list: &str, place: &str) -> Option<String> {
     let list = list.trim().trim_start_matches("@as ").trim();
-    if list.contains(&format!("'{PLACE}'")) {
+    if list.contains(&format!("'{place}'")) {
         return None;
     }
     let inside = list.strip_prefix('[')?.strip_suffix(']')?.trim();
-    Some(if inside.is_empty() { format!("['{PLACE}']") } else { format!("[{inside}, '{PLACE}']") })
+    Some(if inside.is_empty() { format!("['{place}']") } else { format!("[{inside}, '{place}']") })
 }
 
 /// Text the way gsettings wants it. Without the outer quotes it takes a quote at the start for the whole value.
@@ -22,9 +23,9 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Our shortcut's three settings, each with its value. The program's own path is quoted for the shell, in case it has a space.
-fn shortcut(me: &str) -> [(&'static str, String); 3] {
-    [("name", quoted("Kotha: speak")), ("command", quoted(&format!("'{me}' toggle"))), ("binding", quoted("<Super><Alt>space"))]
+/// The three settings of a shortcut, each with its value. The program's own path is quoted for the shell, in case it has a space.
+fn shortcut(me: &str, name: &str, command: &str, keys: &str) -> [(&'static str, String); 3] {
+    [("name", quoted(name)), ("command", quoted(&format!("'{me}' {command}"))), ("binding", quoted(keys))]
 }
 
 fn gsettings(args: &[&str]) -> Result<String, Broken> {
@@ -39,19 +40,20 @@ pub fn setup() -> Result<(), Broken> {
     let me = std::env::current_exe()?.display().to_string();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if !hands::wayland() {
-        println!("Shortcut: Super+Alt+Space works whenever Kotha is running.");
+        println!("Shortcuts: Super+Alt+Space to speak, Super+Alt+T for boxes that refuse a paste, whenever Kotha is running.");
     } else if desktop.contains("GNOME") {
-        let list = gsettings(&["get", KEYS, "custom-keybindings"])?;
-        let ours = format!("{KEYS}.custom-keybinding:{PLACE}");
-        for (key, value) in shortcut(&me) {
-            gsettings(&["set", &ours, key, &value])?;
+        for (place, name, command, keys) in [(PLACE, "Kotha: speak", "toggle", "<Super><Alt>space"), (PLACE_TYPE, "Kotha: type instead of paste", "type", "<Super><Alt>t")] {
+            let ours = format!("{KEYS}.custom-keybinding:{place}");
+            for (key, value) in shortcut(&me, name, command, keys) {
+                gsettings(&["set", &ours, key, &value])?;
+            }
+            if let Some(list) = with_ours(&gsettings(&["get", KEYS, "custom-keybindings"])?, place) {
+                gsettings(&["set", KEYS, "custom-keybindings", &list])?;
+            }
         }
-        if let Some(list) = with_ours(&list) {
-            gsettings(&["set", KEYS, "custom-keybindings", &list])?;
-        }
-        println!("Shortcut: Super+Alt+Space, in Settings > Keyboard > Custom Shortcuts.");
+        println!("Shortcuts: Super+Alt+Space to speak, Super+Alt+T for boxes that refuse a paste. They are in Settings > Keyboard > Custom Shortcuts.");
     } else {
-        println!("Shortcut: add one in your desktop's keyboard settings that runs:  {me} toggle");
+        println!("Shortcut: add one in your desktop's keyboard settings that runs:  {me} toggle\nFor boxes that refuse a paste, add another that runs:  {me} type");
     }
     if let Some(folder) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))) {
         std::fs::create_dir_all(folder.join("autostart"))?;
@@ -78,10 +80,12 @@ mod tests {
 
     #[test]
     fn keeps_the_shortcuts_that_are_there() {
-        assert_eq!(with_ours("@as []\n").unwrap(), format!("['{PLACE}']"));
-        let one = with_ours("['/a/']").unwrap();
+        assert_eq!(with_ours("@as []\n", PLACE).unwrap(), format!("['{PLACE}']"));
+        let one = with_ours("['/a/']", PLACE).unwrap();
         assert_eq!(one, format!("['/a/', '{PLACE}']"));
-        assert_eq!(with_ours(&one), None);
+        assert_eq!(with_ours(&one, PLACE), None);
+        // Those who set it up before get the second one next to the first.
+        assert_eq!(with_ours(&one, PLACE_TYPE).unwrap(), format!("['/a/', '{PLACE}', '{PLACE_TYPE}']"));
     }
 
     /// Through the real gsettings, but with a settings file of its own: the user's settings are not touched.
@@ -95,7 +99,7 @@ mod tests {
             eprintln!("skipped: no GNOME settings here");
         } else {
             let ours = format!("{KEYS}.custom-keybinding:{PLACE}");
-            for (key, value) in shortcut("/home/my user/kotha") {
+            for (key, value) in shortcut("/home/my user/kotha", "Kotha: speak", "toggle", "<Super><Alt>space") {
                 let out = run(&["set", &ours, key, &value]).unwrap();
                 assert!(out.status.success(), "{key}: {}", String::from_utf8_lossy(&out.stderr));
             }
@@ -103,7 +107,7 @@ mod tests {
             assert_eq!(get("name"), "'Kotha: speak'");
             assert_eq!(get("command"), "\"'/home/my user/kotha' toggle\"");
             assert_eq!(get("binding"), "'<Super><Alt>space'");
-            let list = with_ours("['/a/']").unwrap();
+            let list = with_ours("['/a/']", PLACE).unwrap();
             assert!(run(&["set", KEYS, "custom-keybindings", &list]).unwrap().status.success());
             assert_eq!(String::from_utf8(run(&["get", KEYS, "custom-keybindings"]).unwrap().stdout).unwrap().trim(), list);
         }

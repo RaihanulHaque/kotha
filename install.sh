@@ -42,7 +42,7 @@ main() {
   if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
     kotha setup </dev/null || stop "it is installed, but the setup did not finish. Run: kotha setup"
     say ""
-    say "Done. Click into a text box, press Super+Alt+Space, speak, and press it again."
+    say "Done. Click into a text box, press Super+Alt+Space, speak, and press it again. If a box refuses the text, press Super+Alt+T."
   else
     say "Installed. Now run this from your desktop: kotha setup"
   fi
