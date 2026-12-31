@@ -34,3 +34,5 @@ Description: Voice typing in Bengali and English
  Everything runs on this computer; no sound or text leaves it.
 C
 dpkg-deb --root-owner-group --build "$root" "dist/${name}_${version}_amd64.deb"
+# For install.sh: upload it to the release together with the package.
+(cd dist && sha256sum "${name}_${version}_amd64.deb" > SHA256SUMS)
