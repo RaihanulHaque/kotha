@@ -1,0 +1,23 @@
+[package]
+name = "kotha-film"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "film"
+path = "src/film.rs"
+[[bin]]
+name = "music"
+path = "src/music.rs"
+
+[dependencies]
+rustybuzz = "0.20"
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace]

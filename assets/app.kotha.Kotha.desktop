@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kotha
+GenericName=Voice typing
+Comment=Speak Bengali and English, and the text lands in the app you are using
+Exec=kotha toggle
+Icon=kotha
+Categories=Utility;Accessibility;
+Keywords=voice;dictation;speech;bangla;bengali;

@@ -1,0 +1,19 @@
+[package]
+name = "kotha"
+version = "0.2.1"
+edition = "2021"
+description = "Speak Bengali and English, and the text lands in whatever app you are using"
+license = "Apache-2.0"
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr" }
+x11rb = { version = "0.13", features = ["randr", "shape", "xtest"] }
+zbus = "5"
+rustybuzz = "0.20"
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
