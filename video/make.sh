@@ -1,5 +1,5 @@
 #!/bin/bash
-# Renders dist/kotha-intro.mp4. Needs ffmpeg, and the Lato and Noto fonts.
+# Renders dist/kotha-intro.mp4. Needs ffmpeg, and the Lato and Noto fonts: where Ubuntu has them, or in the folder KOTHA_FONTS.
 set -euo pipefail
 cd "$(dirname "$0")"; out=${1:-../dist/kotha-intro.mp4}; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cargo build --release 2>/dev/null; bin=${CARGO_TARGET_DIR:-target}/release

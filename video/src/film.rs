@@ -75,6 +75,17 @@ impl Type {
     }
 }
 
+/// The picture on a Mac's key, a microphone, in front of its name.
+fn microphone(name: &Word) -> Word {
+    const ROOM: usize = 34; let (w, h) = (name.w + ROOM, name.h); let (cx, cy) = (19.0, h as f32 * 0.49 - 3.0); let mut mask = vec![0.0f32; w * h];
+    for y in 0..h { for x in 0..w {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5); let head = slab(px, py, cx - 5.0, cy - 12.0, 10.0, 19.0, 5.0); let stem = slab(px, py, cx - 1.1, cy + 11.0, 2.2, 6.0, 0.5).min(slab(px, py, cx - 6.0, cy + 15.5, 12.0, 2.2, 1.0));
+        let cup = if py > cy + 1.0 { (((px - cx).powi(2) + (py - cy - 1.0).powi(2)).sqrt() - 10.0).abs() - 1.1 } else { 9.0 };
+        mask[y * w + x] = if x >= ROOM { name.mask[y * name.w + x - ROOM] } else { 0.0f32 }.max((0.5 - head.min(stem).min(cup)).clamp(0.0, 1.0));
+    } }
+    Word { mask, w, h }
+}
+
 // ---- Shapes that the sand takes
 
 fn spots(w: usize, h: usize, inside: impl Fn(f32, f32) -> bool, centre: (f32, f32), count: usize, dice: &mut Dice) -> Vec<(f32, f32)> {
@@ -194,9 +205,11 @@ fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let total = (LONG * FPS) as usize;
     let wanted: Vec<usize> = if let Some((a, b)) = arg.split_once('-') { (a.parse().unwrap()..b.parse::<usize>().unwrap().min(total)).collect() } else { arg.split(',').map(|s| (s.parse::<f32>().unwrap() * FPS) as usize).collect() };
-    let (lato, noto) = ("/usr/share/fonts/truetype/lato/Lato-", "/usr/share/fonts/truetype/noto/Noto");
-    let light = Type::load(&[&format!("{lato}Light.ttf"), &format!("{noto}SansBengali-Regular.ttf")]); let regular = Type::load(&[&format!("{lato}Regular.ttf"), &format!("{noto}SansBengali-Regular.ttf")]);
-    let bold = Type::load(&[&format!("{noto}SansBengali-Bold.ttf")]); let heavy = Type::load(&[&format!("{lato}Semibold.ttf")]); let mono = Type::load(&["/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"].iter().filter(|f| std::path::Path::new(f).exists()).copied().chain(["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"].into_iter().filter(|f| std::path::Path::new(f).exists())).take(1).collect::<Vec<_>>());
+    // The fonts where Ubuntu has them, or all of them in one folder named by KOTHA_FONTS.
+    let font = |name: &str| match std::env::var("KOTHA_FONTS") { Ok(folder) => format!("{folder}/{name}.ttf"), _ => format!("/usr/share/fonts/truetype/{}/{name}.ttf", if name.starts_with("Lato") { "lato" } else { "noto" }) };
+    let load = |names: &[&str]| Type::load(&names.iter().map(|n| font(n)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+    let light = load(&["Lato-Light", "NotoSansBengali-Regular"]); let regular = load(&["Lato-Regular", "NotoSansBengali-Regular"]); let bold = load(&["NotoSansBengali-Bold"]); let heavy = load(&["Lato-Semibold"]);
+    let mono = if std::path::Path::new(&font("NotoSansMono-Regular")).exists() { load(&["NotoSansMono-Regular"]) } else { Type::load(&["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]) };
     let mut dice = Dice(0x5eed_ba11);
     let shapes = {
         let big = bold.set("কথা", 430.0, 0.0); let small = bold.set("কথা", 300.0, 0.0); let half = heavy.set("0.5 s", 330.0, 0.0);
@@ -210,13 +223,14 @@ fn main() {
     let mut desert = Desert { grains, shapes, light: vec![[0.0; 3]; W * H], bright: 0.0, lag: [400.0, 1560.0, 0.0, 0.0] };
     let app = ink::Ink::load(); let mut panel = Sand::new(2.0); let mut said = 0;
 
-    let name = light.set("KOTHA", 92.0, 0.42); let tag = light.set("Voice typing for Linux", 40.0, 0.06);
+    let name = light.set("KOTHA", 92.0, 0.42); let tag = light.set("Voice typing for Linux and macOS", 40.0, 0.06);
     let ask = light.set("No Bengali keyboard?", 92.0, 0.0); let just = light.set("Just speak.", 112.0, 0.0); let both = light.set("বাংলা আর English, একসাথে", 50.0, 0.0);
-    let keys = [(regular.set("Super", 27.0, 0.02), 128.0), (regular.set("Alt", 27.0, 0.02), 104.0), (regular.set("Space", 27.0, 0.02), 290.0)];
+    let keys = [(regular.set("Super", 27.0, 0.02), 128.0), (regular.set("Alt", 27.0, 0.02), 104.0), (regular.set("Space", 27.0, 0.02), 230.0), (microphone(&regular.set("F5", 27.0, 0.02)), 132.0)];
+    let or = light.set("or", 30.0, 0.02); let systems = [regular.set("Linux", 21.0, 0.04), regular.set("Mac", 21.0, 0.04)];
     let speak = light.set("Speak. The words appear as you talk.", 46.0, 0.01); let lands = light.set("It lands where you were typing.", 46.0, 0.01);
     let notes = regular.set("Notes", 22.0, 0.04); let body = regular.set(LANDED, 43.0, 0.0);
     let facts = [(PRIVATE, FAST, light.set("Private", 88.0, 0.0), light.set("Your voice never leaves your computer.", 42.0, 0.01)), (FAST, WHERE, light.set("Fast", 88.0, 0.0), light.set("About half a second to write 11 seconds of speech.", 42.0, 0.01)), (WHERE, END, light.set("Works where you type", 88.0, 0.0), light.set("Chrome, Firefox, VS Code, LibreOffice, terminals.", 42.0, 0.01))];
-    let say = light.set("Say it. It's written.", 78.0, 0.0); let command = mono.set("sudo apt install ./kotha_0.2.1_amd64.deb", 27.0, 0.0); let version = light.set("VERSION 0.2   ·   TESTED ON UBUNTU 26.04", 21.0, 0.16);
+    let say = light.set("Say it. It's written.", 78.0, 0.0); let command = mono.set("github.com/RaihanulHaque/kotha", 27.0, 0.0); let version = light.set("TESTED ON UBUNTU 26.04 AND MACOS 27.3", 21.0, 0.16);
 
     let (sw, sh) = (W / 4, H / 4); let mut out = std::io::stdout().lock(); let last = wanted.iter().max().copied().unwrap_or(0);
     for f in 0..=last {
@@ -256,7 +270,13 @@ fn main() {
         }
         // The keys, at each press; the captions in between.
         for (at, from, to) in [(PRESS, DEMO + 0.7, PRESS + 0.95), (AGAIN, AGAIN - 0.75, AGAIN + 0.65)] { let a = ease((t - from) / 0.5) * (1.0 - ease((t - to + 0.35) / 0.35)); if a > 0.0 {
-            let mut x = 960.0 - (keys.iter().map(|k| k.1).sum::<f32>() + 36.0) / 2.0; for (i, (word, w)) in keys.iter().enumerate() { let d = t - at + 0.14 - 0.06 * i as f32; let down = ease(d / 0.10) * (1.0 - ease((d - 0.32) / 0.22)); m.key(word, x, 84.0 + 10.0 * (1.0 - a), *w, down, a); x += w + 18.0 } } }
+            // Linux has three keys, a Mac has one; the last gap has the "or" in it.
+            const GAPS: [f32; 4] = [18.0, 18.0, 110.0, 0.0]; let top = 58.0 + 10.0 * (1.0 - a);
+            let left = 960.0 - (keys.iter().map(|k| k.1).sum::<f32>() + GAPS.iter().sum::<f32>()) / 2.0; let mut x = left;
+            for (i, (word, w)) in keys.iter().enumerate() { let d = t - at + 0.14 - 0.06 * (i % 3) as f32; let down = ease(d / 0.10) * (1.0 - ease((d - 0.32) / 0.22)); m.key(word, x, top, *w, down, a); x += w + GAPS[i] }
+            let linux = keys[..3].iter().map(|k| k.1).sum::<f32>() + 36.0; let mac = x - keys[3].1 / 2.0;
+            m.text(&or, left + linux + (GAPS[2] - or.w as f32) / 2.0, top + 34.0 - or.h as f32 * 0.49, SOFT, SOFT, 9.0, a);
+            for (name, middle) in systems.iter().zip([left + linux / 2.0, mac]) { m.text(name, middle - name.w as f32 / 2.0, top + 103.0 - name.h as f32 * 0.49, SOFT, SOFT, 9.0, a) } } }
         m.mid(&speak, 78.0, WHITE, WHITE, t, PRESS + 1.0, AGAIN - 0.65); m.mid(&lands, 78.0, WHITE, WHITE, t, AGAIN + 0.75, PRIVATE - 0.1);
         if t >= PRESS && !panel.gone() { let (pw, x0, y0) = (panel.width, (W - panel.width) / 2, 594usize); for (i, p) in panel.draw().to_vec().chunks_exact(4).enumerate() { if p[3] > 0 { let (x, y) = (x0 + i % pw, y0 + i / pw); if y < H { let q = &mut m.px[y * W + x]; let k = 1.0 - p[3] as f32 / 255.0; for c in 0..3 { q[c] = q[c] * k + p[2 - c] as f32 / 255.0 } } } } }
 
