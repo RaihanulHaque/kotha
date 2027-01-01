@@ -23,6 +23,10 @@ const PRESS: f32 = DEMO + 1.75;
 const SPEAK: f32 = PRESS + 0.45;
 const AGAIN: f32 = SPEAK + 5.25;
 const LAND: f32 = AGAIN + 0.55;
+/// With KOTHA_CUT=short the sand makes the name within a second or two, the question comes after three, and the rest runs faster too.
+/// The moment of the film at a moment of the video, and how fast it runs there. The same numbers are in music.rs.
+const INTRO: f32 = 2.95;
+fn film(short: bool, at: f32) -> (f32, f32) { if !short { (at, 1.0) } else if at < INTRO { (ASK - (INTRO - at) * 2.4, 2.4) } else { (ASK + (at - INTRO) * 1.4, 1.4) } }
 /// What Kotha really wrote while hearing a recording, with the seconds at which it did.
 const LIVE: [(f32, &str); 12] = [(1.1, "গত রাত"), (1.4, "গতকাল কেন"), (1.7, "গতকালকে আয়"), (2.0, "গতকালকে আয়াতটি স্টেশন"), (2.4, "গতকালকে I have to spend up"),
     (2.7, "গতকালকে I had to spends"), (3.2, "গতকালকে I have to spend 50"), (3.5, "গতকালকে I have to spend 500 টাকা"), (3.8, "গতকালকে I have to spend 5000 টাকা"),
@@ -203,7 +207,8 @@ fn blur(px: &mut [C], w: usize, h: usize, r: usize) {
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
-    let total = (LONG * FPS) as usize;
+    let short = std::env::var("KOTHA_CUT").is_ok_and(|c| c == "short"); let total = (if short { INTRO + (LONG - ASK) / 1.4 } else { LONG } * FPS) as usize;
+    if arg == "length" { println!("{total}"); return }
     let wanted: Vec<usize> = if let Some((a, b)) = arg.split_once('-') { (a.parse().unwrap()..b.parse::<usize>().unwrap().min(total)).collect() } else { arg.split(',').map(|s| (s.parse::<f32>().unwrap() * FPS) as usize).collect() };
     // The fonts where Ubuntu has them, or all of them in one folder named by KOTHA_FONTS.
     let font = |name: &str| match std::env::var("KOTHA_FONTS") { Ok(folder) => format!("{folder}/{name}.ttf"), _ => format!("/usr/share/fonts/truetype/{}/{name}.ttf", if name.starts_with("Lato") { "lato" } else { "noto" }) };
@@ -230,15 +235,17 @@ fn main() {
     let speak = light.set("Speak. The words appear as you talk.", 46.0, 0.01); let lands = light.set("It lands where you were typing.", 46.0, 0.01);
     let notes = regular.set("Notes", 22.0, 0.04); let body = regular.set(LANDED, 43.0, 0.0);
     let facts = [(PRIVATE, FAST, light.set("Private", 88.0, 0.0), light.set("Your voice never leaves your computer.", 42.0, 0.01)), (FAST, WHERE, light.set("Fast", 88.0, 0.0), light.set("About half a second to write 11 seconds of speech.", 42.0, 0.01)), (WHERE, END, light.set("Works where you type", 88.0, 0.0), light.set("Chrome, Firefox, VS Code, LibreOffice, terminals.", 42.0, 0.01))];
-    let say = light.set("Say it. It's written.", 78.0, 0.0); let command = mono.set("github.com/RaihanulHaque/kotha", 27.0, 0.0); let version = light.set("TESTED ON UBUNTU 26.04 AND MACOS 27.3", 21.0, 0.16);
+    let say = light.set("Say it. It's written.", 78.0, 0.0); let command = mono.set("github.com/RaihanulHaque/kotha", 27.0, 0.0); let version = if short { light.set("Voice typing for Linux and macOS", 38.0, 0.06) } else { light.set("TESTED ON UBUNTU 26.04 AND MACOS 27.3", 21.0, 0.16) };
 
     let (sw, sh) = (W / 4, H / 4); let mut out = std::io::stdout().lock(); let last = wanted.iter().max().copied().unwrap_or(0);
+    // What came before the cut, so that the sand is where it would be.
+    for f in 0..(film(short, 0.0).0 * FPS) as usize { desert.step(f as f32 / FPS, 1.0 / FPS) }
     for f in 0..=last {
-        let t = f as f32 / FPS;
-        desert.step(t, 1.0 / FPS);
+        let (t, speed) = film(short, f as f32 / FPS); let dt = speed / FPS;
+        for half in [0.5, 0.0] { desert.step(t - dt * half, dt / 2.0) }
         if t >= PRESS {
             panel.set(if t < AGAIN { Mood::Listening } else if t < LAND { Mood::Thinking } else { Mood::Done });
-            let u = t - SPEAK; let voice = if u > 0.0 && u < 5.0 { (0.62 + 0.38 * (u * 11.0).sin() * (u * 4.3 + 1.0).sin()) * ease(u * 4.0) * ease((5.0 - u) * 4.0) } else { 0.0 }; panel.step(1.0 / FPS, voice.clamp(0.0, 1.0));
+            let u = t - SPEAK; let voice = if u > 0.0 && u < 5.0 { (0.62 + 0.38 * (u * 11.0).sin() * (u * 4.3 + 1.0).sin()) * ease(u * 4.0) * ease((5.0 - u) * 4.0) } else { 0.0 }; panel.step(dt, voice.clamp(0.0, 1.0));
             while said < LIVE.len() && u >= LIVE[said].0 { panel.write(&app, "", LIVE[said].1); said += 1 }
             if said == LIVE.len() && t >= LAND { panel.write(&app, LANDED, ""); said += 1 }
         }
@@ -284,7 +291,7 @@ fn main() {
         let bye = LONG - 0.9; m.mid(&say, 560.0, GOLD, PALE, t, END + 1.3, bye);
         let pill = ease((t - END - 2.0) / 0.8) * (1.0 - ease((t - bye + 0.45) / 0.45)); let pw = command.w as f32 + 76.0; m.slab(960.0 - pw / 2.0, 756.0, pw, 74.0, 37.0, [0.09, 0.10, 0.145], 0.9 * pill, 0.0); m.rim(960.0 - pw / 2.0, 756.0, pw, 74.0, 37.0, GOLD, 0.55 * pill); m.text(&command, 960.0 - command.w as f32 / 2.0, 793.0 - command.h as f32 * 0.49, WHITE, WHITE, 9.0, pill); m.mid(&version, 885.0, SOFT, SOFT, t, END + 2.5, bye);
 
-        let whole = ease(t / 0.9) * ease((LONG - t) / 0.8); let mut grain = Dice(0x9e37_79b9 ^ (f as u32 + 1).wrapping_mul(2654435761));
+        let whole = if short { 1.0 } else { ease(t / 0.9) } * ease((LONG - t) / 0.8); let mut grain = Dice(0x9e37_79b9 ^ (f as u32 + 1).wrapping_mul(2654435761));
         let raw: Vec<u8> = m.px.iter().flat_map(|p| { let n = (grain.roll() - 0.5) * 0.010 + 0.002; p.map(|v| ((v + n) * whole * 255.0) as u8) }).collect(); out.write_all(&raw).unwrap();
     }
 }
