@@ -95,7 +95,11 @@ pub fn model_folder() -> Option<PathBuf> {
         places.push(PathBuf::from(p));
     }
     if let Ok(exe) = std::env::current_exe() {
+        // The `kotha` command may be a link to the real place.
+        let exe = exe.canonicalize().unwrap_or(exe);
         places.extend(exe.ancestors().skip(1).take(4).map(|p| p.join("models")));
+        // Inside Kotha.app.
+        places.extend(exe.ancestors().nth(2).map(|p| p.join("Resources/models")));
     }
     places.push("/usr/share/kotha/models".into());
     places.into_iter().find(|p| p.join("bn.tzf").is_file())
@@ -161,6 +165,11 @@ pub fn tidy(text: &str, corrections: &[(String, String)]) -> String {
     out
 }
 
+/// For typing mode. Never Enter or Tab: those could send a form.
+pub fn harmless(text: &str) -> String {
+    text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect()
+}
+
 /// A Bengali vowel sign cannot stand after a hyphen, so it becomes the full letter.
 fn standalone(sign: char) -> Option<char> {
     Some(match sign {
@@ -179,6 +188,11 @@ mod tests {
         assert_eq!(tidy("মিটিংটা হচ্ছে। ডোনিস্টারের সাথে", &list), "মিটিংটা হচ্ছে। Tony Stark-এর সাথে");
         assert_eq!(tidy("50 টাকা ঋণের খরচ করতে", &list), "50 টাকা dinner-এ খরচ করতে");
         assert_eq!(tidy("Star starting restar", &list), "Stark starting restar");
+    }
+
+    #[test]
+    fn never_presses_enter() {
+        assert_eq!(harmless("এক\nদুই\tthree\u{1b}\r"), "এক দুই three ");
     }
 
     #[test]

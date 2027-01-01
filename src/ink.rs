@@ -1,7 +1,6 @@
 //! Writes the live words into plain memory. Bengali letters join and change places, so a shaping library decides which glyphs to use.
 use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont as _};
 use rustybuzz::{Face, UnicodeBuffer};
-use std::process::Command;
 
 struct Letters {
     shapes: Face<'static>,
@@ -25,19 +24,37 @@ struct Block {
     width: f32,
 }
 
+/// Fonts in the order we want them, each with a letter it must have.
+#[cfg(not(target_os = "macos"))]
+const WISHES: [(&str, char); 5] = [("Noto Sans:lang=en", 'a'), ("sans-serif:lang=en", 'a'), ("Noto Sans Bengali:lang=bn", 'ক'), ("sans-serif:lang=bn", 'ক'), (":lang=bn", 'ক')];
+/// Every Mac has these. The first font in each file is the regular one.
+#[cfg(target_os = "macos")]
+const WISHES: [(&str, char); 4] = [("/System/Library/Fonts/HelveticaNeue.ttc", 'a'), ("/System/Library/Fonts/Helvetica.ttc", 'a'), ("/System/Library/Fonts/KohinoorBangla.ttc", 'ক'), ("/System/Library/Fonts/Supplemental/Bangla Sangam MN.ttc", 'ক')];
+
+/// The file of a font, and its place in that file.
+#[cfg(not(target_os = "macos"))]
+fn find(wish: &str) -> Option<(String, u32)> {
+    let found = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", wish]).output().ok()?;
+    let found = String::from_utf8_lossy(&found.stdout).into_owned();
+    let (file, index) = found.split_once('\n')?;
+    // The low half is the font's place in its file; the rest names a variation.
+    Some((file.to_string(), index.trim().parse::<u32>().unwrap_or(0) & 0xffff))
+}
+
+#[cfg(target_os = "macos")]
+fn find(wish: &str) -> Option<(String, u32)> {
+    Some((wish.to_string(), 0))
+}
+
 impl Ink {
     /// The desktop's own fonts: one for English and one for Bengali.
     pub fn load() -> Ink {
         let mut fonts: Vec<Letters> = Vec::new();
-        for (wish, sample) in [("Noto Sans:lang=en", 'a'), ("sans-serif:lang=en", 'a'), ("Noto Sans Bengali:lang=bn", 'ক'), ("sans-serif:lang=bn", 'ক'), (":lang=bn", 'ক')] {
+        for (wish, sample) in WISHES {
             if fonts.iter().any(|f| f.shapes.glyph_index(sample).is_some()) {
                 continue;
             }
-            let Ok(found) = Command::new("fc-match").args(["-f", "%{file}\n%{index}", wish]).output() else { break };
-            let found = String::from_utf8_lossy(&found.stdout).into_owned();
-            let Some((file, index)) = found.split_once('\n') else { continue };
-            // The low half is the font's place in its file; the rest names a variation.
-            let index = index.trim().parse::<u32>().unwrap_or(0) & 0xffff;
+            let Some((file, index)) = find(wish) else { continue };
             let Ok(data) = std::fs::read(file) else { continue };
             // Kept for as long as the program runs.
             let data: &'static [u8] = data.leak();
@@ -146,8 +163,8 @@ mod tests {
         }
         // The vowel sign goes before its letter, so the two together are narrower than the sign on its dotted circle plus the letter.
         assert!(ink.block("কি", 17.0).width < ink.block("ক", 17.0).width + ink.block("ি", 17.0).width);
-        // Old lines leave, the last ones stay.
-        let long = "এক দুই তিন ".repeat(40);
+        // Old lines leave, the last ones stay. Each word fills a line, so that the lines break alike with every font.
+        let long = "meetingmeetingmeeting ".repeat(40);
         assert_eq!(page(&format!("{long}শেষ কথা"), ""), page(&format!("{long}{long}শেষ কথা"), ""));
         assert_ne!(page(&format!("{long}শেষ কথা"), ""), page(&format!("{long}শেষ গান"), ""));
     }

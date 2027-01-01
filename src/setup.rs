@@ -2,7 +2,7 @@
 use crate::hands;
 use crate::window::Broken;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const PLACE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kotha/";
@@ -34,6 +34,13 @@ fn gsettings(args: &[&str]) -> Result<String, Broken> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string().into());
     }
     Ok(String::from_utf8(out.stdout)?)
+}
+
+/// Starts the background program.
+pub fn launch() -> Result<(), Broken> {
+    use std::os::unix::process::CommandExt;
+    Command::new(std::env::current_exe()?).arg("run").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    Ok(())
 }
 
 pub fn setup() -> Result<(), Broken> {

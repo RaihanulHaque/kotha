@@ -3,6 +3,7 @@
 //! allow that, so there we become an input method in IBus for a moment, which is how Bengali keyboards work too.
 use crate::hands::wayland;
 use crate::window::{keycode, Broken};
+use crate::words::harmless;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
@@ -19,11 +20,6 @@ use zbus::zvariant::{ObjectPath, OwnedValue, StructureBuilder, Value};
 pub fn write(text: &str) -> Result<(), Broken> {
     let text = harmless(text);
     if wayland() { through_ibus(&text) } else { through_x11(&text) }
-}
-
-/// Never Enter or Tab: those could send a form.
-fn harmless(text: &str) -> String {
-    text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect()
 }
 
 /// X's own number for a letter.
@@ -322,11 +318,6 @@ mod tests {
             assert!(part.chars().all(|c| c == ' ' || letters.contains(&c)));
         }
         assert_eq!(rounds(text, 60).len(), 1);
-    }
-
-    #[test]
-    fn never_presses_enter() {
-        assert_eq!(harmless("এক\nদুই\tthree\u{1b}\r"), "এক দুই three ");
     }
 
     #[test]

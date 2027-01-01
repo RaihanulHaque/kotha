@@ -1,10 +1,17 @@
 //! Kotha: press a shortcut, speak Bengali and English, and the text lands in the app you are using.
 mod ears;
+#[cfg_attr(target_os = "macos", path = "mac/hands.rs")]
 mod hands;
 mod ink;
+#[cfg(target_os = "macos")]
+#[path = "mac/mic.rs"]
+mod mic;
 mod sand;
+#[cfg_attr(target_os = "macos", path = "mac/setup.rs")]
 mod setup;
+#[cfg_attr(target_os = "macos", path = "mac/typist.rs")]
 mod typist;
+#[cfg_attr(target_os = "macos", path = "mac/window.rs")]
 mod window;
 mod words;
 
@@ -13,24 +20,26 @@ use sand::{Mood, Sand};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
-use window::{Broken, Window};
-use x11rb::connection::Connection;
-use x11rb::protocol::Event;
+use window::{Broken, Event, Heard, Window, PASTE_KEYS, TALK_KEYS, TYPE_KEYS};
 
 enum News {
     Toggle,
     Cancel,
     Quit,
+    /// We were given a permission that only counts after a new start.
+    #[cfg(target_os = "macos")]
+    Renew,
     /// Put the last text back on the clipboard, and answer how that went.
     Last(UnixStream),
     /// Finish by typing instead of pasting, or type the last text if nothing is being said.
     Type,
-    X(Event),
+    /// Something from the screen: a key, a click, or clipboard traffic.
+    Screen(Event),
     /// The words so far, finished ones and guesses, and which recording they belong to.
     Live(u32, String, String),
     Text(Result<String, String>),
@@ -61,16 +70,13 @@ fn after(pressed: Instant, taken: Option<Instant>, now: Instant) -> After {
     }
 }
 
-/// X's numbers for the keys that go with Super+Alt.
-const TALK: u32 = 0x20;
-const TYPE: u32 = 0x74;
-
-const HELP: &str = "Kotha: speak Bengali and English, and the text lands in the app you are using.
+fn help() {
+    print!("Kotha: speak Bengali and English, and the text lands in the app you are using.
 
   kotha setup         once: adds the shortcuts, and asks for permission to paste
   kotha toggle        start listening, or stop and paste (what the shortcut runs)
   kotha cancel        stop without pasting
-  kotha type          the same as toggle, but types the text, for boxes that refuse a paste (Super+Alt+T);
+  kotha type          the same as toggle, but types the text, for boxes that refuse a paste ({TYPE_KEYS});
                       when it is not listening, it types the last text again
   kotha last          put the last text on the clipboard again, if it did not land where you wanted
   kotha run           keep running in the background, ready to listen
@@ -78,15 +84,22 @@ const HELP: &str = "Kotha: speak Bengali and English, and the text lands in the 
   kotha hear FILE     print the text of a sound file (raw 16 kHz mono 32-bit float)
   kotha demo          show the sand, without the microphone
 
+{TALK_KEYS} does the same as `kotha toggle`.
 Click the sand to finish, right-click it to cancel.
 Your own corrections go in ~/.config/kotha/words.txt, one per line:  ডোনিস্টার = Tony Stark
-";
+");
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
-        Some("run") => run(false),
-        Some("demo") => run(true),
+        Some("run") => window::host(|| run(false)),
+        Some("demo") => window::host(|| run(true)),
+        // Opened from the Finder or Spotlight.
+        #[cfg(target_os = "macos")]
+        None if setup::opened_as_app() => window::host(|| run(false)),
+        #[cfg(target_os = "macos")]
+        Some("may-press") => setup::may_press(),
         Some("toggle") => tell("toggle", true),
         Some("type") => tell("type", true),
         Some("cancel") => tell("cancel", false),
@@ -94,11 +107,14 @@ fn main() -> ExitCode {
         Some("quit") => tell("quit", false),
         Some("setup") => setup::setup(),
         Some("hear") if args.len() == 2 => hear(&args[1]),
-        Some("write") if args.len() == 2 => typist::write(&args[1]),
+        Some("write") if args.len() == 2 => {
+            let text = args[1].clone();
+            window::host(move || typist::write(&text))
+        }
         Some("live") if args.len() == 2 => live(&args[1]),
         Some("frame") if args.len() >= 3 => frame(&args[1], &args[2], args.get(3).map(String::as_str)),
         _ => {
-            print!("{HELP}");
+            help();
             Ok(())
         }
     };
@@ -111,6 +127,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// In a fixed place, because a terminal and an app that the Finder opened do not always agree on the folder for temporary files.
+#[cfg(target_os = "macos")]
+pub fn socket() -> PathBuf {
+    if let Some(folder) = std::env::var_os("XDG_RUNTIME_DIR") {
+        return PathBuf::from(folder).join("kotha.sock");
+    }
+    let folder = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/Kotha");
+    let _ = std::fs::create_dir_all(&folder);
+    folder.join("kotha.sock")
+}
+
+#[cfg(not(target_os = "macos"))]
 fn socket() -> PathBuf {
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     // One per display, so that a test on another display does not talk to the real one.
@@ -119,7 +147,8 @@ fn socket() -> PathBuf {
 }
 
 pub fn words_file() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    // An app that the Finder opened never sees XDG_CONFIG_HOME, so on a Mac the terminal must not follow it either.
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|_| cfg!(not(target_os = "macos"))).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
     Some(base.join("kotha/words.txt"))
 }
 
@@ -136,8 +165,7 @@ fn tell(what: &str, start: bool) -> Result<(), Broken> {
         }
         if !begun {
             begun = true;
-            use std::os::unix::process::CommandExt;
-            Command::new(std::env::current_exe()?).arg("run").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+            setup::launch()?;
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -152,7 +180,7 @@ fn last() -> Result<(), Broken> {
     let mut answer = String::new();
     BufReader::new(there).read_line(&mut answer)?;
     match answer.trim() {
-        "ok" => println!("Your last text is on the clipboard. Paste it with Ctrl+V."),
+        "ok" => println!("Your last text is on the clipboard. Paste it with {PASTE_KEYS}."),
         "none" => return Err("nothing has been dictated since it started".into()),
         _ => return Err("the background program is an older version; run `kotha quit` and try again after your next text".into()),
     }
@@ -225,19 +253,19 @@ fn run(demo: bool) -> Result<(), Broken> {
         listen(UnixListener::bind(socket())?, tell.clone());
     }
     let mut window = Window::open(|s| ((sand::WIDTH * s) as usize, ((sand::ABOVE + sand::HEIGHT) * s) as usize))?;
+    #[cfg(target_os = "macos")]
+    if !demo {
+        setup::ask_permissions();
+        let renew = tell.clone();
+        setup::watch_permission(move || drop(renew.send(News::Renew)));
+    }
     if !demo && !hands::wayland() {
-        for (key, name) in [(TALK, "Super+Alt+Space"), (TYPE, "Super+Alt+T")] {
-            if let Err(e) = window.grab_shortcut(key, name) {
-                eprintln!("kotha: {e}");
-            }
+        for e in window.grab_shortcuts() {
+            eprintln!("kotha: {e}");
         }
     }
-    let (conn, x) = (window.conn.clone(), tell.clone());
-    thread::spawn(move || while let Ok(event) = conn.wait_for_event() {
-        if x.send(News::X(event)).is_err() {
-            break;
-        }
-    });
+    let screen = tell.clone();
+    window.watch(move |event| screen.send(News::Screen(event)).is_ok());
     let (work, jobs) = channel::<Ears>();
     let back = tell.clone();
     let mut brain: Option<Arc<words::Listener>> = None;
@@ -264,7 +292,8 @@ fn run(demo: bool) -> Result<(), Broken> {
     let mut pressed: Option<Instant> = None;
     // For `kotha last`. Only ever in memory.
     let mut last: Option<String> = None;
-    let mut released = 0u32;
+    #[cfg(target_os = "macos")]
+    let mut renew = false;
     let begun = Instant::now();
     if demo {
         window.show()?;
@@ -282,10 +311,25 @@ fn run(demo: bool) -> Result<(), Broken> {
         };
         // Many events may have piled up during one frame.
         for item in next.into_iter().chain(std::iter::from_fn(|| news.try_recv().ok())) {
-            let type_key = matches!(&item, News::X(Event::KeyPress(down)) if window.is_key(down.detail, TYPE));
+            let item = match item {
+                News::Screen(event) => match window.understand(&event)? {
+                    Heard::Nothing => continue,
+                    Heard::Old(text) => {
+                        old = Some(text);
+                        continue;
+                    }
+                    Heard::Click | Heard::RightClick if demo => News::Quit,
+                    Heard::Talk | Heard::Click => News::Toggle,
+                    Heard::Type => News::Type,
+                    Heard::RightClick => News::Cancel,
+                },
+                other => other,
+            };
             let mut act = |what: News| -> Result<bool, Broken> {
                 match what {
                     News::Quit => return Ok(false),
+                    #[cfg(target_os = "macos")]
+                    News::Renew => renew = true,
                     News::Type if ears.is_none() && !waiting => {
                         if let Some(text) = last.clone().filter(|_| !std::mem::replace(&mut pasting, true)) { by_keys(text, tell.clone()) }
                     }
@@ -297,7 +341,7 @@ fn run(demo: bool) -> Result<(), Broken> {
                         if let Some((s, _)) = &mut sand { s.set(Mood::Thinking) }
                     }
                     News::Toggle if !waiting && !demo => {
-                        if pressed.take().is_some_and(|p| window.taken >= Some(p)) && window.offering() {
+                        if pressed.take().is_some_and(|p| window.taken() >= Some(p)) && window.offering() {
                             if let Some(text) = old.take() { window.offer(text, false)? }
                         }
                         let new = Ears::open();
@@ -382,34 +426,16 @@ fn run(demo: bool) -> Result<(), Broken> {
                         if let Some(text) = &last { window.offer(text.clone(), true)? }
                         eprintln!("kotha: {e}; the text is on the clipboard");
                     }
-                    News::X(_) => {}
+                    News::Screen(_) => {}
                 }
                 Ok(true)
             };
-            let go_on = match item {
-                // A key held down repeats as a release and a press at the same instant: only the first press counts.
-                News::X(Event::KeyRelease(up)) => {
-                    released = up.time;
-                    true
-                }
-                News::X(Event::KeyPress(down)) if down.time.wrapping_sub(released) < 3 => true,
-                News::X(Event::KeyPress(_)) => act(if type_key { News::Type } else { News::Toggle })?,
-                News::X(Event::ButtonPress(_)) if demo => false,
-                News::X(Event::ButtonPress(click)) => act(if click.detail == 3 { News::Cancel } else { News::Toggle })?,
-                News::X(event) => {
-                    if let Some(text) = window.clipboard(&event)? {
-                        old = Some(text);
-                    }
-                    true
-                }
-                other => act(other)?,
-            };
-            if !go_on {
+            if !act(item)? {
                 let _ = std::fs::remove_file(socket());
                 return Ok(());
             }
         }
-        match pressed.map_or(After::Wait, |p| after(p, window.taken, Instant::now())) {
+        match pressed.map_or(After::Wait, |p| after(p, window.taken(), Instant::now())) {
             After::Wait => {}
             After::GiveBack => {
                 pressed = None;
@@ -423,6 +449,13 @@ fn run(demo: bool) -> Result<(), Broken> {
                 old = None;
                 eprintln!("kotha: no app took the text; it is still on the clipboard");
             }
+        }
+        #[cfg(target_os = "macos")]
+        if renew && sand.is_none() && pressed.is_none() && !pasting {
+            window.leave()?;
+            setup::launch_after_us()?;
+            let _ = std::fs::remove_file(socket());
+            return Ok(());
         }
         if let Some((s, last)) = &mut sand {
             let voice = if demo {
@@ -484,6 +517,11 @@ fn listen(door: UnixListener, tell: Sender<News>) {
             "cancel" => News::Cancel,
             "quit" => News::Quit,
             "last" => News::Last(visitor),
+            #[cfg(target_os = "macos")]
+            "allowed" => {
+                let _ = writeln!(&visitor, "{}", setup::allowed());
+                continue;
+            }
             _ => continue,
         };
         if tell.send(news).is_err() {

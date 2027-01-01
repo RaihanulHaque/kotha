@@ -6,9 +6,33 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+pub use x11rb::protocol::Event;
+
+pub const TALK_KEYS: &str = "Super+Alt+Space";
+pub const TYPE_KEYS: &str = "Super+Alt+T";
+pub const PASTE_KEYS: &str = "Ctrl+V";
+/// X's numbers for the keys that go with Super+Alt.
+const TALK: u32 = 0x20;
+const TYPE: u32 = 0x74;
+
+/// What an event from the screen means for us.
+pub enum Heard {
+    Nothing,
+    Talk,
+    Type,
+    Click,
+    RightClick,
+    /// The clipboard text from before.
+    Old(String),
+}
+
+/// Runs the program. Only a Mac needs more than this.
+pub fn host(work: impl FnOnce() -> Result<(), Broken> + Send + 'static) -> Result<(), Broken> {
+    work()
+}
 
 pub type Broken = Box<dyn std::error::Error + Send + Sync>;
 
@@ -21,7 +45,7 @@ x11rb::atom_manager! {
 }
 
 pub struct Window {
-    pub conn: Arc<RustConnection>,
+    conn: Arc<RustConnection>,
     root: Window32,
     window: Window32,
     /// Never shown: owns the clipboard.
@@ -34,7 +58,9 @@ pub struct Window {
     /// What we offer to whoever pastes.
     offer: Option<String>,
     /// When an app last took that text.
-    pub taken: Option<Instant>,
+    taken: Option<Instant>,
+    /// When a key last came up, in X's own time.
+    released: u32,
     /// Clipboard text that is arriving in pieces.
     pieces: Option<Vec<u8>>,
 }
@@ -63,7 +89,7 @@ impl Window {
         conn.create_window(0, clerk, screen.root, -9, -9, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
         conn.create_gc(gc, window, &CreateGCAux::new())?;
         conn.flush()?;
-        Ok(Window { conn: Arc::new(conn), root: screen.root, window, clerk, gc, names, width: width as u16, height: height as u16, scale, offer: None, taken: None, pieces: None })
+        Ok(Window { conn: Arc::new(conn), root: screen.root, window, clerk, gc, names, width: width as u16, height: height as u16, scale, offer: None, taken: None, released: 0, pieces: None })
     }
 
     /// Shows the window near the bottom of the screen that the pointer is on, without taking the focus.
@@ -104,8 +130,41 @@ impl Window {
         Ok(())
     }
 
+    /// Passes on what happens on the screen, for as long as `send` says yes.
+    pub fn watch(&self, send: impl Fn(Event) -> bool + Send + 'static) {
+        let conn = self.conn.clone();
+        std::thread::spawn(move || while let Ok(event) = conn.wait_for_event() {
+            if !send(event) {
+                break;
+            }
+        });
+    }
+
+    pub fn understand(&mut self, event: &Event) -> Result<Heard, Broken> {
+        Ok(match event {
+            // A key held down repeats as a release and a press at the same instant: only the first press counts.
+            Event::KeyRelease(up) => {
+                self.released = up.time;
+                Heard::Nothing
+            }
+            Event::KeyPress(down) if down.time.wrapping_sub(self.released) < 3 => Heard::Nothing,
+            Event::KeyPress(down) => if self.is_key(down.detail, TYPE) { Heard::Type } else { Heard::Talk },
+            Event::ButtonPress(click) => if click.detail == 3 { Heard::RightClick } else { Heard::Click },
+            other => self.clipboard(other)?.map_or(Heard::Nothing, Heard::Old),
+        })
+    }
+
+    pub fn taken(&self) -> Option<Instant> {
+        self.taken
+    }
+
+    /// Gives back what went wrong.
+    pub fn grab_shortcuts(&self) -> Vec<Broken> {
+        [(TALK, TALK_KEYS), (TYPE, TYPE_KEYS)].into_iter().filter_map(|(key, name)| self.grab_shortcut(key, name).err()).collect()
+    }
+
     /// Super+Alt and a key, on X11 desktops. On Wayland the desktop's own shortcut settings do this.
-    pub fn grab_shortcut(&self, symbol: u32, name: &str) -> Result<(), Broken> {
+    fn grab_shortcut(&self, symbol: u32, name: &str) -> Result<(), Broken> {
         let key = keycode(&self.conn, symbol)?.ok_or_else(|| format!("no key for {name}"))?;
         for locks in [0u16, 2, 16, 18] {
             self.conn.grab_key(true, self.root, ModMask::from(u16::from(ModMask::M4 | ModMask::M1) | locks), key, GrabMode::ASYNC, GrabMode::ASYNC)?.check()
@@ -114,7 +173,7 @@ impl Window {
         Ok(())
     }
 
-    pub fn is_key(&self, code: u8, symbol: u32) -> bool {
+    fn is_key(&self, code: u8, symbol: u32) -> bool {
         matches!(keycode(&self.conn, symbol), Ok(Some(key)) if key == code)
     }
 
@@ -144,7 +203,7 @@ impl Window {
     }
 
     /// Handles clipboard traffic. Gives back the old clipboard text when it arrives.
-    pub fn clipboard(&mut self, event: &Event) -> Result<Option<String>, Broken> {
+    fn clipboard(&mut self, event: &Event) -> Result<Option<String>, Broken> {
         match event {
             Event::SelectionRequest(ask) => {
                 let n = &self.names;

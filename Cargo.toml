@@ -7,10 +7,23 @@ license = "Apache-2.0"
 
 [dependencies]
 tinyasr = { path = "vendor/tinyasr" }
-x11rb = { version = "0.13", features = ["randr", "shape", "xtest"] }
-zbus = "5"
 rustybuzz = "0.20"
 ab_glyph = "0.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "shape", "xtest"] }
+zbus = "5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
 
 [profile.release]
 opt-level = 3
